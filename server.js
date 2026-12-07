@@ -218,6 +218,9 @@ app.post("/api/restaurant/apply", async (req, res) => {
     }
 
     const certificatePath = b.fssai_certificate_path || null;
+    const fssaiNumber = cleanText(b.fssai_number, 30);
+    if (certificatePath && !fssaiNumber) return res.status(400).json({success:false,message:"Enter FSSAI number."});
+    if (fssaiNumber && !certificatePath) return res.status(400).json({success:false,message:"Upload FSSAI certificate."});
     if (certificatePath && (typeof certificatePath !== "string" || !/^certificates\/[a-f0-9-]+\.(jpg|png|webp|pdf)$/.test(certificatePath))) return res.status(400).json({success:false,message:"Invalid certificate path"});
     const payload = {
       fssai_certificate_path: certificatePath,
