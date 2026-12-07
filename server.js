@@ -180,6 +180,27 @@ function imagePublicUrl(value) {
   return publicImagePrefix + path;
 }
 
+// Read only the verified phone owner's latest application status.
+app.get("/api/restaurant/my-status", async (req,res)=>{
+ res.set("Cache-Control","no-store");
+ try {
+  const token=(req.headers.authorization||"").match(/^Bearer (\S+)$/i)?.[1];
+  if(!token)return res.status(401).json({success:false,message:"Login required"});
+  const configResponse=await fetch("https://cezooooo-backend.onrender.com/firebase-config",{signal:AbortSignal.timeout(15000)});
+  if(!configResponse.ok)throw new Error("OTP configuration unavailable");
+  const cfg=await configResponse.json();
+  if(!cfg.apiKey||!cfg.projectId)throw new Error("Invalid OTP configuration");
+  const lookup=await fetch("https://identitytoolkit.googleapis.com/v1/accounts:lookup?key="+encodeURIComponent(cfg.apiKey),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({idToken:token}),signal:AbortSignal.timeout(15000)});
+  if(!lookup.ok)return res.status(401).json({success:false,message:"Invalid login session"});
+  const account=(await lookup.json()).users?.[0];
+  const phone=account?.phoneNumber||"";
+  if(account?.disabled||!/^\+91[6-9]\d{9}$/.test(phone))return res.status(403).json({success:false,message:"Verified phone required"});
+  const {data,error}=await supabase.from(TABLE).select("id,restaurant_name,application_status").eq("mobile_number",phone.slice(3)).order("created_at",{ascending:false}).order("id",{ascending:false}).limit(1).maybeSingle();
+  if(error)throw error;
+  return res.json({success:true,application:data||null});
+ }catch(error){return serverError(res,error,"Application status check failed");}
+});
+
 // CREATE RESTAURANT APPLICATION
 app.post("/api/restaurant/apply", async (req, res) => {
   try {
