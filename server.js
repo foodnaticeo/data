@@ -587,15 +587,39 @@ app.post(
   }
 );
 
+// Safe certificate diagnostics: no credentials or document contents in responses.
+function certificateError(res, error) {
+  const raw = String(error?.message || "");
+  const code = String(error?.statusCode || error?.code || "");
+  console.error("CERTIFICATE_UPLOAD_ERROR", {code, message: raw});
+  let reason = "Storage rejected the upload. Check Render logs for CERTIFICATE_UPLOAD_ERROR.";
+  if (/bucket.*not found|bucket.*does not exist/i.test(raw)) reason = "Storage bucket restaurant-certificates not found.";
+  else if (/mime|content.type/i.test(raw)) reason = "Certificate file type is not allowed by storage.";
+  else if (/size|too large|limit/i.test(raw)) reason = "Certificate exceeds storage file size limit.";
+  else if (/permission|policy|unauthorized|forbidden|jwt/i.test(raw) || ["401","403"].includes(code)) reason = "Storage authorization failed. Check Render Supabase credentials and permissions.";
+  return res.status(500).json({success:false,message:reason});
+}
+app.get("/api/restaurant/certificate/status", async (req,res)=>{
+  try {
+    const {data,error}=await supabase.storage.getBucket(DOCUMENT_BUCKET);
+    if(error)return certificateError(res,error);
+    if(data.public)return res.status(503).json({success:false,message:"Certificate bucket must be private."});
+    return res.json({success:true,certificate_upload:"configured",bucket: DOCUMENT_BUCKET,private:true});
+  } catch(error){return certificateError(res,error);}
+});
+
 // Upload certificates to a separate private bucket; never return a public URL.
 app.post("/api/restaurant/certificate", upload.single("file"), async (req,res)=>{
  try {
   if(!req.file)return res.status(400).json({success:false,message:"Valid certificate required"});
+  const bucketCheck = await supabase.storage.getBucket(DOCUMENT_BUCKET);
+  if(bucketCheck.error)return certificateError(res,bucketCheck.error);
+  if(bucketCheck.data.public)return res.status(503).json({success:false,message:"Certificate bucket must be private."});
   const path=`certificates/${crypto.randomUUID()}.${mimeToExt[req.file.mimetype]}`;
   const {error}=await supabase.storage.from(DOCUMENT_BUCKET).upload(path,req.file.buffer,{contentType:req.file.mimetype,upsert:false});
-  if(error)return serverError(res,error,"Certificate upload failed");
+  if(error)return certificateError(res,error);
   return res.status(201).json({success:true,path});
- }catch(error){return serverError(res,error,"Certificate upload failed");}
+ }catch(error){return certificateError(res,error);}
 });
 // GET PRIVATE DOCUMENT URL
 app.get(
