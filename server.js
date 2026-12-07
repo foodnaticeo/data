@@ -44,6 +44,7 @@ const PORT = process.env.PORT || 3000;
 
 const TABLE = "resturnatappplication";
 const BUCKET = "restaurant-applications";
+const DOCUMENT_BUCKET = "restaurant-certificates";
 
 app.disable("x-powered-by");
 
@@ -216,7 +217,10 @@ app.post("/api/restaurant/apply", async (req, res) => {
       return res.status(400).json({ success: false, message: "Invalid restaurant image URL" });
     }
 
+    const certificatePath = b.fssai_certificate_path || null;
+    if (certificatePath && (typeof certificatePath !== "string" || !/^certificates\/[a-f0-9-]+\.(jpg|png|webp|pdf)$/.test(certificatePath))) return res.status(400).json({success:false,message:"Invalid certificate path"});
     const payload = {
+      fssai_certificate_path: certificatePath,
       restaurant_name,
 
       owner_name: cleanText(
@@ -580,6 +584,16 @@ app.post(
   }
 );
 
+// Upload certificates to a separate private bucket; never return a public URL.
+app.post("/api/restaurant/certificate", upload.single("file"), async (req,res)=>{
+ try {
+  if(!req.file)return res.status(400).json({success:false,message:"Valid certificate required"});
+  const path=`certificates/${crypto.randomUUID()}.${mimeToExt[req.file.mimetype]}`;
+  const {error}=await supabase.storage.from(DOCUMENT_BUCKET).upload(path,req.file.buffer,{contentType:req.file.mimetype,upsert:false});
+  if(error)return serverError(res,error,"Certificate upload failed");
+  return res.status(201).json({success:true,path});
+ }catch(error){return serverError(res,error,"Certificate upload failed");}
+});
 // GET PRIVATE DOCUMENT URL
 app.get(
   "/api/restaurant/file",
@@ -590,7 +604,7 @@ app.get(
 
       if (
         typeof path !== "string" ||
-        !/^uploads\/[a-f0-9-]+\.(jpg|png|webp|pdf)$/.test(path)
+        ! /^(uploads|certificates)\/[a-f0-9-]+\.(jpg|png|webp|pdf)$/.test(path)
       ) {
         return res.status(400).json({
           success: false,
@@ -600,7 +614,7 @@ app.get(
 
       const { data, error } =
         await supabase.storage
-          .from(BUCKET)
+          .from(path.startsWith("certificates/") ? DOCUMENT_BUCKET : BUCKET)
           .createSignedUrl(path, 300);
 
       if (error) {
@@ -626,6 +640,41 @@ app.get(
     }
   }
 );
+
+// CREATE DELIVERY PARTNER APPLICATION
+app.post("/api/delivery/apply", async (req, res) => {
+  try {
+    const b = req.body || {};
+    const mobile_number = typeof b.mobile_number === "string"
+      ? b.mobile_number.trim() : "";
+    const name = cleanText(b.name, 200);
+    const city_name = cleanText(b.city_name, 150);
+
+    if (!/^[6-9][0-9]{9}$/.test(mobile_number)) {
+      return res.status(400).json({
+        success: false, message: "Enter a valid 10-digit mobile number"
+      });
+    }
+    if (!name || !city_name) {
+      return res.status(400).json({
+        success: false, message: "Name and city name are required"
+      });
+    }
+
+    const { error } = await supabase
+      .from("delivery_users")
+      .insert({ mobile_number, name, city_name });
+
+    if (error) {
+      return serverError(res, error, "Delivery application submission failed");
+    }
+    return res.status(201).json({
+      success: true, message: "Application submitted successfully"
+    });
+  } catch (error) {
+    return serverError(res, error, "Delivery application submission failed");
+  }
+});
 
 // ERROR HANDLER
 app.use((err, req, res, next) => {
