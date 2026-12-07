@@ -27,8 +27,8 @@ for (const name of required) {
 
 // SUPABASE
 const supabase = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY,
+  process.env.SUPABASE_URL.trim().replace(/\/+$/, ""),
+  process.env.SUPABASE_SERVICE_ROLE_KEY.trim(),
   {
     auth: {
       persistSession: false,
@@ -597,12 +597,16 @@ function certificateError(res, error) {
   else if (/mime|content.type/i.test(raw)) reason = "Certificate file type is not allowed by storage.";
   else if (/size|too large|limit/i.test(raw)) reason = "Certificate exceeds storage file size limit.";
   else if (/permission|policy|unauthorized|forbidden|jwt/i.test(raw) || ["401","403"].includes(code)) reason = "Storage authorization failed. Check Render Supabase credentials and permissions.";
-  return res.status(500).json({success:false,message:reason});
+  return res.status(500).json({success:false,message:reason,storage_error:raw.replace(/(?:Bearer\s+)?eyJ[\w.-]+|sb_secret_[\w-]+/gi,"[redacted]").slice(0,500),storage_code:code,project:new URL(process.env.SUPABASE_URL.trim()).hostname,diagnostic_version:"storage-v3"});
 }
 app.get("/api/restaurant/certificate/status", async (req,res)=>{
   try {
     const {data,error}=await supabase.storage.getBucket(DOCUMENT_BUCKET);
-    if(error)return certificateError(res,error);
+    if(error){
+      const listed=await supabase.storage.listBuckets();
+      console.error("CERTIFICATE_BUCKET_DIAGNOSTIC", {listError:listed.error?.message, certificateVisible:listed.data?.some(b=>b.id===DOCUMENT_BUCKET)});
+      return certificateError(res,error);
+    }
     if(data.public)return res.status(503).json({success:false,message:"Certificate bucket must be private."});
     return res.json({success:true,certificate_upload:"configured",bucket: DOCUMENT_BUCKET,private:true});
   } catch(error){return certificateError(res,error);}
@@ -612,6 +616,7 @@ app.get("/api/restaurant/certificate/status", async (req,res)=>{
 app.post("/api/restaurant/certificate", upload.single("file"), async (req,res)=>{
  try {
   if(!req.file)return res.status(400).json({success:false,message:"Valid certificate required"});
+  // Do not bypass the private-bucket requirement for certificate documents.
   const bucketCheck = await supabase.storage.getBucket(DOCUMENT_BUCKET);
   if(bucketCheck.error)return certificateError(res,bucketCheck.error);
   if(bucketCheck.data.public)return res.status(503).json({success:false,message:"Certificate bucket must be private."});
